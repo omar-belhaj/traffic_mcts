@@ -1,0 +1,243 @@
+<!-- Rendu animé de deux intersections côte à côte. __DATA__ est remplacé par app.py. -->
+<div id="wrap" style="font-family: system-ui, -apple-system, Segoe UI, sans-serif; color:#191919">
+  <div style="display:flex; gap:10px; align-items:center; margin-bottom:8px; flex-wrap:wrap">
+    <button id="play" style="padding:6px 16px; border:1px solid #c2c2c2; border-radius:6px; background:#fff; cursor:pointer">▶ Lecture</button>
+    <button id="restart" style="padding:6px 10px; border:1px solid #c2c2c2; border-radius:6px; background:#fff; cursor:pointer">⟲</button>
+    <label style="color:#666">Vitesse
+      <select id="speed"><option value="1">×1</option><option value="2">×2</option><option value="5" selected>×5</option>
+        <option value="10">×10</option><option value="25">×25</option></select></label>
+    <input id="scrub" type="range" min="0" step="1" value="0" style="flex:1; min-width:150px">
+    <span id="clock" style="min-width:110px; text-align:right; font-variant-numeric: tabular-nums"></span>
+  </div>
+  <canvas id="cv" style="width:100%; max-width:960px; border-radius:8px; display:block"></canvas>
+</div>
+<script>
+const D = __DATA__;
+const T = Math.min(D.a.h.length, D.b.h.length);
+const W = 960, H = 540, PW = 470;            // taille logique du canevas, largeur d'un panneau
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const dpr = window.devicePixelRatio || 1;
+cv.width = W * dpr; cv.height = H * dpr; ctx.scale(dpr, dpr);
+const scrub = document.getElementById('scrub'); scrub.max = T - 1;
+
+// ---------- géométrie ----------
+const CX = PW / 2, CY = 60 + (H - 60 - 30) / 2;  // centre de l'intersection dans un panneau
+const R = 34, LO = 17;                        // demi-largeur de chaussée, décalage de voie
+const CL = 20, CW = 11, SP = 25;              // longueur / largeur voiture, espacement
+const G0 = R + 22;                            // distance centre -> avant de la 1re voiture
+const ARM = CY - 60 - G0 - 6;                 // place disponible sur un bras
+const MAXV = Math.floor(ARM / SP);            // voitures visibles par voie
+const DEP_DUR = 2.2;                          // durée (s simulées) de la traversée animée
+// voie : 0 = venant du Nord (va vers le sud), 1 = Sud, 2 = Est, 3 = Ouest
+// dir = sens de circulation ; side = décalage latéral de la voie
+const LANES = [
+  {dx: 0, dy: 1,  ox: -LO, oy: 0,  ang: Math.PI / 2},
+  {dx: 0, dy: -1, ox: LO,  oy: 0,  ang: -Math.PI / 2},
+  {dx: -1, dy: 0, ox: 0,   oy: -LO, ang: Math.PI},
+  {dx: 1, dy: 0,  ox: 0,   oy: LO,  ang: 0},
+];
+const PHASE_OF = [0, 0, 1, 1];
+const CAR_COLORS = ['#c0392b', '#2c3e50', '#f4f4f4', '#7f8c8d', '#2f6fbf', '#16a085', '#e3a21a',
+                    '#6c3483', '#d35400', '#1f2a36', '#b8bec4', '#27824e', '#8b1e2d', '#e8e2d0'];
+
+// ---------- pré-calculs ----------
+function prep(P) {
+  const h = P.h, n = h.length;
+  P.cum = new Float64Array(n); P.cumDep = [[], [], [], []]; P.since = new Int32Array(n);
+  let c = 0, cd = [0, 0, 0, 0], start = 0;
+  for (let t = 0; t < n; t++) {
+    const [q, ph, tr, dep] = h[t];
+    c += q[0] + q[1] + q[2] + q[3]; P.cum[t] = c;
+    for (let l = 0; l < 4; l++) { cd[l] += dep[l]; P.cumDep[l].push(cd[l]); }
+    if (t > 0 && (h[t - 1][1] !== ph || h[t - 1][2] !== tr)) start = t;
+    P.since[t] = t - start;
+  }
+}
+prep(D.a); prep(D.b);
+function carColor(lane, id) { return CAR_COLORS[((id * 2654435761 + lane * 977) >>> 0) % CAR_COLORS.length]; }
+
+// ---------- décor (dessiné une fois dans un canevas hors écran) ----------
+function rr(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
+function buildScene() {
+  const off = document.createElement('canvas');
+  off.width = PW * dpr; off.height = H * dpr;
+  const c = off.getContext('2d'); c.scale(dpr, dpr);
+  const top = 60, bot = H - 30;
+  c.save(); c.beginPath(); c.rect(0, top, PW, bot - top); c.clip();
+  c.fillStyle = '#dfe7d4'; c.fillRect(0, top, PW, bot - top);                       // herbe / sol
+  // îlots urbains (toits) et arbres dans les quatre coins
+  const blocks = [[0, top, CX - R - 14, CY - R - 14 - top], [CX + R + 14, top, PW - CX - R - 14, CY - R - 14 - top],
+                  [0, CY + R + 14, CX - R - 14, bot - CY - R - 14], [CX + R + 14, CY + R + 14, PW - CX - R - 14, bot - CY - R - 14]];
+  blocks.forEach(([x, y, w, h], i) => {
+    c.fillStyle = '#cfd5c4'; c.fillRect(x, y, w, h);
+    const bx = x + 18, by = y + 18, bw = w - 36, bh = h - 36;
+    c.fillStyle = ['#d8cfc2', '#cdd3da', '#d6d0c6', '#d2cdd6'][i]; rr(c, bx, by, bw, bh, 4); c.fill();
+    c.strokeStyle = 'rgba(0,0,0,0.10)'; c.lineWidth = 1; c.stroke();
+    c.fillStyle = 'rgba(255,255,255,0.35)'; rr(c, bx + 8, by + 8, bw * 0.35, bh * 0.25, 3); c.fill();
+    const trees = [[x + 9, y + 9], [x + w - 9, y + 9], [x + 9, y + h - 9], [x + w - 9, y + h - 9]];
+    trees.forEach(([tx, ty]) => {
+      c.fillStyle = '#5f8f4e'; c.beginPath(); c.arc(tx, ty, 7, 0, 2 * Math.PI); c.fill();
+      c.fillStyle = '#76a862'; c.beginPath(); c.arc(tx - 2, ty - 2, 4, 0, 2 * Math.PI); c.fill();
+    });
+  });
+  // trottoirs puis chaussée
+  c.fillStyle = '#c4c7cb'; c.fillRect(0, CY - R - 8, PW, 2 * R + 16); c.fillRect(CX - R - 8, top, 2 * R + 16, bot - top);
+  c.fillStyle = '#4a4e55'; c.fillRect(0, CY - R, PW, 2 * R); c.fillRect(CX - R, top, 2 * R, bot - top);
+  c.fillStyle = '#464a51'; c.fillRect(CX - R, CY - R, 2 * R, 2 * R);
+  // ligne médiane pointillée
+  c.strokeStyle = '#e9e9e9'; c.lineWidth = 2; c.setLineDash([10, 8]);
+  c.beginPath();
+  c.moveTo(CX, top); c.lineTo(CX, CY - R - 18); c.moveTo(CX, CY + R + 18); c.lineTo(CX, bot);
+  c.moveTo(0, CY); c.lineTo(CX - R - 18, CY); c.moveTo(CX + R + 18, CY); c.lineTo(PW, CY);
+  c.stroke(); c.setLineDash([]);
+  // passages piétons (bandes)
+  c.fillStyle = '#f2f2f2';
+  for (let k = -R + 3; k < R - 2; k += 7) {
+    c.fillRect(CX + k, CY - R - 15, 4, 12); c.fillRect(CX + k, CY + R + 3, 4, 12);
+    c.fillRect(CX - R - 15, CY + k, 12, 4); c.fillRect(CX + R + 3, CY + k, 12, 4);
+  }
+  // lignes d'arrêt (sur la voie entrante de chaque bras)
+  c.fillStyle = '#ffffff';
+  c.fillRect(CX - R, CY - R - 19, R, 3); c.fillRect(CX, CY + R + 16, R, 3);
+  c.fillRect(CX + R + 16, CY - R, 3, R); c.fillRect(CX - R - 19, CY, 3, R);
+  // flèches au sol
+  c.fillStyle = 'rgba(255,255,255,0.55)';
+  LANES.forEach(L => {
+    const d = G0 + MAXV * SP * 0.55, x = CX + L.ox - L.dx * d, y = CY + L.oy - L.dy * d;
+    c.save(); c.translate(x, y); c.rotate(L.ang);
+    c.beginPath(); c.moveTo(9, 0); c.lineTo(1, -5); c.lineTo(1, -2); c.lineTo(-9, -2); c.lineTo(-9, 2); c.lineTo(1, 2); c.lineTo(1, 5);
+    c.closePath(); c.fill(); c.restore();
+  });
+  c.restore();
+  return off;
+}
+const SCENE = buildScene();
+
+// ---------- éléments dynamiques ----------
+function drawCar(x, y, ang, color) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+  ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1;
+  ctx.fillStyle = color; rr(ctx, -CL / 2, -CW / 2, CL, CW, 3.5); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 0.6; ctx.stroke();
+  ctx.fillStyle = 'rgba(25,35,48,0.82)';
+  rr(ctx, CL / 2 - 8, -CW / 2 + 1.6, 3.6, CW - 3.2, 1.2); ctx.fill();        // pare-brise
+  rr(ctx, -CL / 2 + 2.2, -CW / 2 + 1.8, 2.6, CW - 3.6, 1); ctx.fill();       // lunette arrière
+  ctx.fillStyle = 'rgba(255,255,255,0.18)'; rr(ctx, -CL / 2 + 5.5, -CW / 2 + 2, 6, CW - 4, 1.5); ctx.fill(); // toit
+  ctx.fillStyle = '#fff6c8'; ctx.fillRect(CL / 2 - 1.2, -CW / 2 + 1, 1.2, 2); ctx.fillRect(CL / 2 - 1.2, CW / 2 - 3, 1.2, 2);
+  ctx.fillStyle = '#b3261e'; ctx.fillRect(-CL / 2, -CW / 2 + 1, 1, 2); ctx.fillRect(-CL / 2, CW / 2 - 3, 1, 2);
+  ctx.restore();
+}
+function signalState(lane, ph, tr) { return PHASE_OF[lane] === ph ? (tr ? 'Y' : 'G') : 'R'; }
+function drawSignal(lane, state) {
+  // feu à droite de la voie entrante, juste avant la ligne d'arrêt
+  const L = LANES[lane];
+  const px = CX + L.ox * 2.9 - L.dx * (R + 13), py = CY + L.oy * 2.9 - L.dy * (R + 13);
+  ctx.save(); ctx.translate(px, py); ctx.rotate(L.ang - Math.PI / 2);
+  ctx.fillStyle = '#1b1d21'; rr(ctx, -6, -16, 12, 32, 3); ctx.fill();
+  const lamps = [['R', '#ff3b30', '#4a1512'], ['Y', '#ffcc00', '#4a3d0c'], ['G', '#30d158', '#0f3d1b']];
+  lamps.forEach(([s, on, off], i) => {
+    const y = 10 - i * 10;  // rouge en haut côté conducteur
+    ctx.beginPath(); ctx.arc(0, -y, 3.6, 0, 2 * Math.PI);
+    if (s === state) { ctx.shadowColor = on; ctx.shadowBlur = 8; ctx.fillStyle = on; }
+    else { ctx.shadowBlur = 0; ctx.fillStyle = off; }
+    ctx.fill(); ctx.shadowBlur = 0;
+  });
+  ctx.restore();
+}
+function badge(x, y, text) {
+  ctx.font = 'bold 11px system-ui'; const w = ctx.measureText(text).width + 12;
+  ctx.fillStyle = 'rgba(25,25,25,0.85)'; rr(ctx, x - w / 2, y - 9, w, 18, 9); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 0.5);
+  ctx.textBaseline = 'alphabetic';
+}
+const ease = x => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
+
+function drawPanel(ox, P, tau) {
+  const t = Math.min(T - 1, Math.floor(tau)), frac = tau - t;
+  const [q, ph, tr, dep] = P.h[t];
+  ctx.save(); ctx.translate(ox, 0);
+  ctx.drawImage(SCENE, 0, 0, PW, H);
+  // clip sur la zone de scène pour les voitures qui sortent
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 60, PW, H - 90); ctx.clip();
+  for (let l = 0; l < 4; l++) {
+    const L = LANES[l], n = q[l], base = P.cumDep[l][t];
+    const shift = dep[l] * (1 - ease(frac / 0.6));          // les voitures avancent d'une place
+    for (let i = Math.min(n, MAXV) - 1; i >= 0; i--) {
+      const d = G0 + CL / 2 + (i + shift) * SP;
+      drawCar(CX + L.ox - L.dx * d, CY + L.oy - L.dy * d, L.ang, carColor(l, base + i));
+    }
+  }
+  // voitures en train de traverser
+  for (let l = 0; l < 4; l++) {
+    const L = LANES[l];
+    for (let tp = Math.max(0, t - 3); tp <= t; tp++) {
+      if (!P.h[tp][3][l]) continue;
+      const p = (tau - tp) / DEP_DUR;
+      if (p < 0 || p > 1) continue;
+      const u0 = -(G0 + CL / 2), u1 = PW / 2 + 30;
+      const u = u0 + (u1 - u0) * Math.pow(p, 1.5);
+      drawCar(CX + L.ox + L.dx * u, CY + L.oy + L.dy * u, L.ang, carColor(l, P.cumDep[l][tp] - 1));
+    }
+  }
+  ctx.restore();
+  for (let l = 0; l < 4; l++) drawSignal(l, signalState(l, ph, tr));
+  // badges de file
+  for (let l = 0; l < 4; l++) {
+    const L = LANES[l], n = q[l];
+    if (n > MAXV) {
+      const d = G0 + MAXV * SP + 4;
+      badge(CX + L.ox * 2.4 - L.dx * d, CY + L.oy * 2.4 - L.dy * d, '+' + (n - MAXV));
+    }
+  }
+  // en-tête
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, PW, 60);
+  ctx.fillStyle = '#191919'; ctx.font = '600 15px system-ui'; ctx.textAlign = 'left';
+  ctx.fillText(P.name, 12, 22);
+  const tot = q[0] + q[1] + q[2] + q[3];
+  ctx.font = '12px system-ui'; ctx.fillStyle = '#666';
+  const phaseTxt = tr ? 'Transition (jaune + rouge)' : (ph === 0 ? 'Vert Nord-Sud' : 'Vert Est-Ouest') + ' depuis ' + P.since[t] + ' s';
+  ctx.fillText(phaseTxt, 12, 42);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#191919'; ctx.font = '600 13px system-ui';
+  ctx.fillText(tot + ' véh. en attente', PW - 12, 22);
+  ctx.font = '12px system-ui'; ctx.fillStyle = '#666';
+  ctx.fillText('Retard cumulé : ' + Math.round(P.cum[t]).toLocaleString('fr-FR') + ' véh·s', PW - 12, 42);
+  // pied
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, H - 30, PW, 30);
+  ctx.fillStyle = '#666'; ctx.textAlign = 'center'; ctx.font = '12px system-ui';
+  ctx.fillText('Nord ' + q[0] + '   ·   Sud ' + q[1] + '   ·   Est ' + q[2] + '   ·   Ouest ' + q[3], PW / 2, H - 11);
+  ctx.restore();
+}
+
+// ---------- boucle d'animation ----------
+let tau = 0, playing = false, lastTs = null;
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+  drawPanel(0, D.a, tau); drawPanel(W - PW, D.b, tau);
+  ctx.strokeStyle = '#e7e7e7'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(W / 2, 8); ctx.lineTo(W / 2, H - 8); ctx.stroke();
+  const t = Math.floor(tau);
+  document.getElementById('clock').textContent = 't = ' + Math.floor(t / 60) + ' min ' + String(t % 60).padStart(2, '0') + ' s';
+  scrub.value = t;
+}
+function loop(ts) {
+  if (playing) {
+    if (lastTs !== null) {
+      tau += (ts - lastTs) / 1000 * +document.getElementById('speed').value;
+      if (tau >= T - 1) { tau = T - 1; toggle(); }
+    }
+    lastTs = ts; draw();
+  }
+  requestAnimationFrame(loop);
+}
+function toggle() {
+  playing = !playing; lastTs = null;
+  if (playing && tau >= T - 1) tau = 0;
+  document.getElementById('play').textContent = playing ? '⏸ Pause' : '▶ Lecture';
+}
+document.getElementById('play').onclick = toggle;
+document.getElementById('restart').onclick = () => { tau = 0; draw(); };
+scrub.oninput = () => { tau = +scrub.value; draw(); };
+draw(); requestAnimationFrame(loop);
+</script>
