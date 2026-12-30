@@ -7,10 +7,13 @@ Projet du cours **Monte Carlo Search and Games** (M2 IA, Université Paris Dauph
 classiques, et comment le budget de simulations, la politique de rollout et l'exactitude du
 modèle de demande influencent-ils ce résultat ?
 
-![Démo : contrôleur glouton (à gauche) et UCT (à droite) sur exactement le même trafic](docs/demo.png)
+![Animation : contrôleur glouton (à gauche) et Sequential Halving (à droite) sur exactement le même trafic](docs/demo.gif)
 
-*Démo Streamlit : deux contrôleurs côte à côte sur le même trafic. Le glouton change souvent de phase et paie
-le temps perdu à chaque changement ; UCT simule des centaines de futurs possibles avant chaque décision.*
+*Heure de pointe, 5 minutes de simulation (t = 1000 à 1300 s, graine 0), mêmes arrivées de véhicules des deux côtés.
+Le glouton change souvent de phase et paie le temps perdu à chaque changement ; Sequential Halving simule
+des centaines de futurs possibles avant chaque décision et garde le vert quand c'est rentable.
+Les indicateurs (attente moyenne, file moyenne, file maximale) sont calculés en direct sur l'extrait affiché ;
+le temps par décision est la moyenne du run complet. Résultats sur l'ensemble des graines : voir [Résultats](#résultats).*
 
 ## Résultats
 
